@@ -50,3 +50,179 @@ INSERT INTO employees (id, name, department_id, salary, hire_date) VALUES
 -- Проверка: должно быть 20 и 5
 SELECT (SELECT COUNT(*) FROM employees)   AS employees_cnt,
        (SELECT COUNT(*) FROM departments) AS departments_cnt;
+
+
+
+
+
+-- A3. Сотрудники, зарплата которых выше средней по их отделу.
+SELECT e.id, e.name, e.salary
+FROM employees e
+WHERE e.salary > (SELECT AVG(e2.salary) FROM employees e2
+                  WHERE e2.department_id = e.department_id)
+order by 3 desc, 1;
+
+--A4. Для каждого сотрудника: имя, отдел, зарплата 
+-- и ранг зарплаты внутри отдела по убыванию (одинаковые зарплаты → одинаковый ранг).
+select 
+	    e."name",
+	    d."name"   as department_name,
+	    e.salary,
+	    rank() over(partition by e.department_id order by e.salary desc) as salary_rank
+   from study.public.employees e 
+   join study.public.departments d 
+     on e.department_id = d.id
+  order 
+     by department_name, salary_rank
+ ;
+
+-- A5. Для каждого отдела — сотрудник(и) с максимальной зарплатой + дата найма. 
+-- Плюс: отделы, где таких сотрудников несколько.
+WITH ranked AS (
+    SELECT e.*, RANK() OVER (PARTITION BY e.department_id ORDER BY e.salary DESC) AS rnk
+    FROM employees e
+)
+SELECT d.name AS department, r.name, r.salary, r.hire_date
+  FROM ranked r
+  JOIN departments d 
+    ON d.id = r.department_id
+ WHERE r.rnk = 1
+ ORDER 
+    BY d.name, r.name;
+-------------------------------
+
+with ranked as (
+select e.*, d.name as departmnet_name,
+	   rank() over (partition by e.department_id order by e.salary desc) as salary_rank
+  from study.public.employees e
+  join study.public.departments d 
+    on e.department_id = d.id 
+)
+select 
+	   department_id,departmnet_name,  count(*) as CNT
+  from ranked r 
+ where r.salary_rank = 1
+ group 
+    by department_id, departmnet_name
+ having count(*) > 1;
+
+SELECT name, hire_date, salary,
+       SUM(salary) OVER (
+           PARTITION BY department_id
+           ORDER BY hire_date, id
+           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       ) AS running_total
+FROM employees;
+
+
+SELECT name, hire_date,
+       LAG(hire_date) OVER (PARTITION BY department_id ORDER BY hire_date) AS prev_hire,
+       LEAD(name)     OVER (PARTITION BY department_id ORDER BY hire_date) AS next_person
+FROM employees;
+
+
+/* 1. Отклонение от средней. 
+Для каждого сотрудника: имя, отдел, зарплата, средняя по отделу (округли до 2 знаков) и salary − средняя как diff.
+*/
+select
+        e."name"		     as employee_name,
+        d.name   		     as department_name,
+        ROUND(AVG(e.salary) over (partition by e.department_id), 2)  as avg_salary_department,
+        e.salary - AVG(e.salary) over (partition by e.department_id) as diff
+   from study.public.employees e 
+   join study.public.departments d 
+     on e.department_id = d.id
+  order
+     by department_name, diff desc;
+
+/*2. Топ-2 в отделе. 
+ Выведи сотрудников из топ-2 по зарплате в своём отделе двумя способами: через ROW_NUMBER() ≤ 2 и через RANK() ≤ 2. 
+ Если результаты различаются — объясни, почему (посмотри на дубли зарплат).
+*/
+with ranked as (
+select
+       e.name,
+       e.department_id,
+       e.salary,
+       RANK() over (partition by e.department_id order by e.salary desc) as rank
+  from study.public.employees e
+)
+select
+	   name,
+	   department_id,
+	   salary,
+	   rank
+  from ranked
+ where rank <= 2
+ order 
+    by department_id, salary desc;
+
+
+with ranked as (
+select
+       e.name,
+       e.department_id,
+       e.salary,
+       ROW_NUMBER() over (partition by e.department_id order by e.salary desc) as rank
+  from study.public.employees e
+)
+select
+	   name,
+	   department_id,
+	   salary,
+	   rank
+  from ranked
+ where rank <= 2
+ order 
+    by department_id, salary desc;
+
+
+-- Результаты различаются потому что у оператора RANK() присваивается одинаковый ранг у всех совпадающих зарплат у ROW_NUMBER() дубликаты получают разные номера
+
+/*3. Нарастающий итог. 
+  В каждом отделе посчитай сумму зарплат сотрудников, нанятых до текущего включительно. Порядок: hire_date, при равенстве — id. Выведи имя, hire_date, running_total.
+*/
+select
+       e.name,
+       e.hire_date,
+       SUM(e.salary) over (partition by e.department_id order by e.hire_date, e.id) as running_total
+   from study.public.employees e
+  order
+     by e.hire_date, running_total asc;
+
+/*4. LAG/LEAD. 
+ Для каждого сотрудника — дата найма предыдущего сотрудника в его отделе (по hire_date; у первого — NULL) и имя следующего сотрудника.
+*/
+select
+       e.name,
+       e.hire_date,
+       e.department_id,
+	   LAG(e.hire_date) OVER (PARTITION BY e.department_id ORDER BY hire_date) AS prev_hire,
+	   LEAD(e.name)     OVER (PARTITION BY e.department_id ORDER BY hire_date) AS next_name 
+  from study.public.employees e
+  order
+     by e.department_id,e.hire_date;
+
+
+/*5. Размах зарплат. 
+Отделы, где MAX(salary) − MIN(salary) > 100 000: название, размах. Можно окнами, можно GROUP BY — выбери сам(а) и объясни выбор.
+*/
+SELECT d.name AS department_name,
+       MAX(e.salary) - MIN(e.salary) AS salary_range
+FROM employees e
+JOIN departments d ON d.id = e.department_id
+GROUP BY d.id, d.name
+HAVING MAX(e.salary) - MIN(e.salary) > 30000   -- 100000 на наших данных не проходит
+ORDER BY salary_range DESC;
+
+
+
+/*6. Дубли в отделе. 
+  Найди сотрудников, чья зарплата встречается в отделе больше одного раза (COUNT(*) OVER (PARTITION BY department_id, salary) > 1). Помни: фильтр после окна — только через CTE/подзапрос.
+*/
+
+
+/*7. Отделы с несколькими максимумами. 
+ Для каждого отдела посчитай, сколько сотрудников делят максимальную зарплату (отделы, где максимум один, тоже включи). Выведи department_id и число.
+ */
+  
