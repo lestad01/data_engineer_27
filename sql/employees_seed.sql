@@ -132,8 +132,8 @@ select
    from study.public.employees e 
    join study.public.departments d 
      on e.department_id = d.id
-  order
-     by department_name, diff desc;
+  order 
+     by e.department_id, diff desc;
 
 /*2. Топ-2 в отделе. 
  Выведи сотрудников из топ-2 по зарплате в своём отделе двумя способами: через ROW_NUMBER() ≤ 2 и через RANK() ≤ 2. 
@@ -144,16 +144,16 @@ select
        e.name,
        e.department_id,
        e.salary,
-       RANK() over (partition by e.department_id order by e.salary desc) as rank
+       RANK() over (partition by e.department_id order by e.salary desc, e.id) as rnk
   from study.public.employees e
 )
 select
 	   name,
 	   department_id,
 	   salary,
-	   rank
+	   rnk
   from ranked
- where rank <= 2
+ where rnk <= 2
  order 
     by department_id, salary desc;
 
@@ -185,10 +185,11 @@ select
 select
        e.name,
        e.hire_date,
-       SUM(e.salary) over (partition by e.department_id order by e.hire_date, e.id) as running_total
+	   sum(e.salary) over (partition by e.department_id
+                    order by e.hire_date, e.id
+                    rows between unbounded preceding and current row)   
    from study.public.employees e
-  order
-     by e.hire_date, running_total asc;
+  order by hire_date, id;
 
 /*4. LAG/LEAD. 
  Для каждого сотрудника — дата найма предыдущего сотрудника в его отделе (по hire_date; у первого — NULL) и имя следующего сотрудника.
@@ -221,8 +222,45 @@ ORDER BY salary_range DESC;
   Найди сотрудников, чья зарплата встречается в отделе больше одного раза (COUNT(*) OVER (PARTITION BY department_id, salary) > 1). Помни: фильтр после окна — только через CTE/подзапрос.
 */
 
+WITH counted_salaries AS (
+    SELECT 
+        id,
+        name,
+        department_id,
+        salary,
+        COUNT(*) OVER (PARTITION BY department_id, salary) AS salary_count
+    FROM employees
+)
+SELECT 
+    id,
+    name,
+    department_id,
+    salary,
+    salary_count
+FROM counted_salaries
+WHERE salary_count > 1
+ORDER BY department_id, salary, id;
+
 
 /*7. Отделы с несколькими максимумами. 
  Для каждого отдела посчитай, сколько сотрудников делят максимальную зарплату (отделы, где максимум один, тоже включи). Выведи department_id и число.
  */
+with ranked as (
+select 
+	   e.department_id,
+	   e.salary,
+	   d.name,
+	   rank() over (partition by e.department_id order by e.salary desc) as rnk
+  from employees e
+  join departments d
+    on e.department_id = d.id
+)
+select 
+      department_id, 
+      name,
+      count(*) filter (where RNK = 1) as employees_with_max_salary
+  from ranked
+  group by department_id, name
+  order by department_id;
+
   
